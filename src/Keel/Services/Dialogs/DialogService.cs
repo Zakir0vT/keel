@@ -140,7 +140,18 @@ public sealed class DialogService : IDialogService
             finally
             {
                 // The result may be set before the window has finished closing; wait for the host too.
-                await host.ConfigureAwait(true);
+                // The host shares the caller's token, so on the cancellation path it is already faulted
+                // with the same OperationCanceledException the catch above just converted into "no result":
+                // rethrowing it here would undo that conversion and escape as a throw. Only a failure that
+                // is not the caller's cancellation is worth propagating.
+                try
+                {
+                    await host.ConfigureAwait(true);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    // Observed: the dialog already ended without a result because the caller cancelled.
+                }
             }
         }
         finally

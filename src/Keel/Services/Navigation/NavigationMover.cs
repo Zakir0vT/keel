@@ -96,11 +96,6 @@ internal sealed class NavigationMover
             return false;
         }
 
-        if (!saveHistory)
-        {
-            await _history.ClearAsync().ConfigureAwait(true);
-        }
-
         var previous = _history.Current;
         var wasPaused = previous?.IsPaused == true;
 
@@ -117,10 +112,20 @@ internal sealed class NavigationMover
             cancellationToken.ThrowIfCancellationRequested();
 
             element = _factory.Create(viewModelType, parameter, cached: false);
-            _stack.Push(element);
 
+            // The new screen exists and its hooks ran before the history is let go: a creation or activation
+            // failure below still has the current screen to come back to. Clearing first — as this method did —
+            // destroyed the current screen up front, so the catch below found nobody to resume and the user
+            // was left on an empty stack after something as common as a DI resolution failure.
             element.NotifyNavigatedTo();
             element.NotifyCreated();
+
+            if (!saveHistory)
+            {
+                await _history.ClearAsync().ConfigureAwait(true);
+            }
+
+            _stack.Push(element);
             _navigated(element.ViewModel);
 
             await element.NotifyCreatedAsync().ConfigureAwait(true);

@@ -92,6 +92,15 @@ public class OverlayHost : Panel, IOverlayHost
         ArgumentNullException.ThrowIfNull(overlays);
 
         overlays.DetachHost(this);
+
+        // The host forgets the service it left: without this a detach/reattach cycle of the control
+        // (a rebuilt template, a tab switching its content, a mobile single-view recreation) left the
+        // field set, AttachService exited on the "_service is not null" guard and the host never
+        // re-registered — every overlay opened afterwards went to a stale host or found none at all.
+        if (ReferenceEquals(_service, overlays))
+        {
+            _service = null;
+        }
     }
 
     /// <inheritdoc />

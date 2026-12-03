@@ -28,6 +28,7 @@ public sealed class PagedSource<T> : INotifyPropertyChanged
     private bool _hasMore = true;
     private bool _isLoading;
     private int _generation;
+    private Task? _inFlight;
 
     /// <summary>Creates the collection over a page loader.</summary>
     /// <param name="loader">Loads a page: the offset of the first row, the size of the page, the token.</param>
@@ -98,6 +99,37 @@ public sealed class PagedSource<T> : INotifyPropertyChanged
 
     private async Task<bool> LoadPageAsync(int generation, CancellationToken cancellationToken)
     {
+        // A refresh starts a page while the superseded one may still be inside the loader, and the loader is
+        // user code: a shared cursor, a rate-limited endpoint or a reused request object breaks when two calls
+        // overlap. The contract of the type is "no two requests at once", so this invocation chains itself
+        // behind the previous one before touching the loader — the swap happens before the first await, so
+        // every call sees the whole chain and no two loader invocations can overlap, whatever the interleaving.
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var predecessor = Interlocked.Exchange(ref _inFlight, completion.Task);
+
+        if (predecessor is not null)
+        {
+            try
+            {
+                await predecessor.WaitAsync(cancellationToken).ConfigureAwait(true);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                completion.TrySetResult();
+                throw;
+            }
+            catch (Exception)
+            {
+                // The previous page failed or was cancelled: its outcome is not this page's problem.
+            }
+        }
+
+        if (generation != Volatile.Read(ref _generation))
+        {
+            completion.TrySetResult();
+            return false;
+        }
+
         IsLoading = true;
 
         try
@@ -156,6 +188,15 @@ public sealed class PagedSource<T> : INotifyPropertyChanged
         }
         finally
         {
+            // The in-flight marker settles when this invocation leaves the loader, whatever the outcome:
+            // a page that starts after this one is free to enter, a page that started before is already waiting.
+            if (ReferenceEquals(Volatile.Read(ref _inFlight), completion.Task))
+            {
+                Volatile.Write(ref _inFlight, null);
+            }
+
+            completion.TrySetResult();
+
             if (generation == Volatile.Read(ref _generation))
             {
                 IsLoading = false;

@@ -30,9 +30,7 @@ namespace Keel.Models.Common;
 public sealed class AsyncState<T> : BusyState
 {
     private T? _value;
-    private T? _pending;
     private bool _hasValue;
-    private bool _hasPending;
     private DateTimeOffset? _updatedAt;
 
     /// <summary>
@@ -84,28 +82,22 @@ public sealed class AsyncState<T> : BusyState
     {
         ArgumentNullException.ThrowIfNull(operation);
 
-        // The value is published from OnSucceeded: when IsBusy is reset it is already the new one.
+        // The result travels inside the invocation itself, not in a shared field: the base class allows
+        // overlapping runs (its depth counter exists exactly for that), and a single _pending slot would let
+        // the newer run overwrite the value before the older run publishes it — the screen then shows the
+        // newer data stamped as the older one, or the same value twice. This overload publishes the value
+        // the moment its own operation completes, so a stale run can still overwrite a fresh one when it
+        // finishes last, but it can never publish a value that is not its own.
         return RunAsync(
           async token =>
           {
-              _pending = await operation(token).ConfigureAwait(true);
-              _hasPending = true;
+              var result = await operation(token).ConfigureAwait(true);
+
+              Value = result;
+              HasValue = true;
+              UpdatedAt = KeelRuntime.TimeProvider.GetUtcNow();
           },
           cancellationToken);
-    }
-
-    /// <inheritdoc />
-    protected override void OnSucceeded()
-    {
-        if (!_hasPending)
-        {
-            return;
-        }
-
-        _hasPending = false;
-        Value = _pending;
-        HasValue = true;
-        UpdatedAt = KeelRuntime.TimeProvider.GetUtcNow();
     }
 
     /// <summary>

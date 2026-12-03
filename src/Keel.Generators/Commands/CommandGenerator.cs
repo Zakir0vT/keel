@@ -295,6 +295,12 @@ public sealed class CommandGenerator : IIncrementalGenerator
 
     private static void Emit(SourceProductionContext context, ImmutableArray<CommandModel> models)
     {
+        // A type may declare overloads of one method name or a Save/SaveAsync pair: both collapse to one
+        // command name, and the first hint-name duplicate used to throw inside AddSource (CS8785) and drop
+        // every command of the type. Deduplicate the emitted names up front so one collision cannot silence
+        // the rest.
+        var emittedHints = new HashSet<string>(StringComparer.Ordinal);
+
         foreach (var model in models)
         {
             if (model.Error is not null)
@@ -356,9 +362,22 @@ public sealed class CommandGenerator : IIncrementalGenerator
 
             WriteTypeClosing(source, model.Headers.Count);
 
-            // The file name comes from the method, not the command: Save and SaveAsync give the same command name,
-            // and a duplicate hint name would crash the generator instead of giving a clear compiler error.
-            var hintName = model.TypeName.Replace('<', '_').Replace('>', '_') + "." + model.MethodName + ".g.cs";
+            // The file name comes from the method, not the command: Save and SaveAsync give the same command
+            // name, and a duplicate hint name crashes the generator (CS8785) instead of surfacing the real
+            // collision. A verbatim identifier carries its '@' into the method name, which is not a valid
+            // hint-name character, so it is stripped here as well. Overloads of one method still collide on
+            // the emitted command member — that duplicate is a user error the compiler reports on the
+            // generated member (CS0102), but it must not take the whole type down with it.
+            var safeMethodName = model.MethodName.TrimStart('@');
+            var hintBase = model.TypeName.Replace('<', '_').Replace('>', '_').Replace('@', '_') + "." + safeMethodName;
+            var hintName = hintBase + ".g.cs";
+            var suffix = 1;
+
+            while (!emittedHints.Add(hintName))
+            {
+                hintName = hintBase + "." + suffix++.ToString(System.Globalization.CultureInfo.InvariantCulture) + ".g.cs";
+            }
+
             context.AddSource(hintName, SourceText.From(source.ToString(), Encoding.UTF8));
         }
     }
